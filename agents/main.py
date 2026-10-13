@@ -10,12 +10,16 @@ Endpoints (all POST unless noted):
   POST /nucleus/ingest  → embed + shells + bonds for one message
   POST /nucleus/search  → top-k similar atoms
   POST /nucleus/decay   → recency decay updates
+  POST /student/mastery → learned mastery and review timing per topic
+  GET  /student/model-card → how the student model was trained and evaluated
 
 Run:  uvicorn agents.main:app --host 0.0.0.0 --port 8787 --reload
 """
 from __future__ import annotations
+from datetime import datetime
 from typing import Any
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -25,12 +29,24 @@ load_dotenv()  # pull .env from cwd (project root when run from there)
 # Also try parent dir in case launched from agents/
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
-from . import guard, curator, diagnostic, planner, state_inference, nucleus, llm, question_gen, meta_cognitive
+from . import guard, curator, diagnostic, planner, state_inference, nucleus, llm, question_gen, meta_cognitive, student_model
 
 app = FastAPI(title="LAMA Agents", version="1.0.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
 )
+
+# When AGENTS_TOKEN is set (production), every route except /health requires it,
+# so a public deploy URL can't be used to spend the LLM quota.
+AGENTS_TOKEN = os.getenv("AGENTS_TOKEN")
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    if AGENTS_TOKEN and request.url.path != "/health" and request.method != "OPTIONS":
+        if request.headers.get("x-agents-token") != AGENTS_TOKEN:
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    return await call_next(request)
 
 
 @app.get("/health")
@@ -75,10 +91,6 @@ class PlanIn(BaseModel):
     exam: str
     weak: list[dict]
     current_plan: list[dict] = []
-
-@app.post("/question-gen")
-def qgen_ep(body: QGenIn):
-    return question_gen.generate(body.subject, body.topics, body.difficulty, count=body.count)
 
 class MetaCognitivePredictIn(BaseModel):
     transcript: list[dict]
@@ -143,7 +155,7 @@ class QuestionGenIn(BaseModel):
     topics: list[str]
     difficulty_range: list[int]
     count: int = 3
-    exclude_ids: list[str] = None
+    exclude_ids: list[str] | None = None
 
 @app.post("/generate-questions")
 def generate_questions_ep(body: QuestionGenIn):
@@ -155,6 +167,36 @@ def generate_questions_ep(body: QuestionGenIn):
         exclude_ids=body.exclude_ids
     )
 
+class AttemptIn(BaseModel):
+    topic: str
+    correct: bool
+    answered_at: datetime
+    unit: str | None = None
+    difficulty: int = 3
+    time_sec: float = 0.0
+
+
+class MasteryIn(BaseModel):
+    attempts: list[AttemptIn]
+    now: datetime | None = None
+
+
+@app.post("/student/mastery")
+def student_mastery_ep(body: MasteryIn):
+    model = student_model.model()
+    if model is None:
+        return {"available": False, "topics": {}}
+    history = [student_model.Attempt(topic=a.topic, correct=a.correct, at=a.answered_at, unit=a.unit,
+                                     difficulty=a.difficulty, time_sec=a.time_sec) for a in body.attempts]
+    return {"available": True, "topics": model.mastery(history, body.now)}
+
+
+@app.get("/student/model-card")
+def student_model_card_ep():
+    model = student_model.model()
+    return {"available": False} if model is None else {"available": True, **model.meta}
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("agents.main:app", host="0.0.0.0", port=8787, reload=True)
+    uvicorn.run("agents.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8787")), reload=True)

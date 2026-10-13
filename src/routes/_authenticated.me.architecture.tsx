@@ -5,6 +5,7 @@ import { createThread, updateThreadTitle } from "@/lib/tutor.functions";
 import { useChat } from "@ai-sdk/react";
 import { MemoryGraph } from "@/components/MemoryGraph";
 import { AtomStateBadge } from "@/components/AtomStateBadge";
+import { StudentModelCard } from "@/components/StudentModelCard";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
@@ -141,11 +142,19 @@ function MyArchitecture() {
                 ["physics", "chemistry", "maths", "biology"].includes(a.subject?.toLowerCase())
               )}
               bonds={data.bonds}
+              studentName={s.name}
+              weakTopics={data.weak}
+              patterns={data.patterns}
+              misconceptions={data.misconceptions}
+              exam={s.exam}
+              memoryStability={(s as { memory_stability?: number }).memory_stability ?? 1}
               className={graphFullscreen ? "h-full" : undefined}
             />
           </div>
         )}
       </section>
+
+      <StudentModelCard card={data.studentModel} atoms={data.atoms} />
 
       {/* Atoms + weak topics */}
       <section className="mt-6 grid gap-4 md:grid-cols-2">
